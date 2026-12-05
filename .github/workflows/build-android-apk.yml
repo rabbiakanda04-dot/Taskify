@@ -26,8 +26,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify pre-installed Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
       - name: Install web dependencies
         working-directory: web
@@ -59,14 +61,14 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Copy compiled APK to web/Taskify-Android.apk
+      - name: Copy compiled APK as Taskify.apk
         working-directory: web
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Taskify-Android.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Taskify.apk
 
-      - name: Upload Taskify Android APK artifact
+      - name: Upload Taskify.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Taskify-Android-APK
-          path: web/Taskify-Android.apk
+          name: Taskify-APK
+          path: web/Taskify.apk
           retention-days: 90
           if-no-files-found: error
