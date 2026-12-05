@@ -9,8 +9,8 @@ const config: CapacitorConfig = {
   },
   plugins: {
     LocalNotifications: {
-      smallIcon: 'ic_stat_taskify',
       iconColor: '#4F46E5',
+      sound: 'taskify_alarm.wav',
     },
   },
 };

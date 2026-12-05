@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Patches the generated Capacitor Android project so Taskify alarms ring reliably
- * on the Android Lock Screen and displays the Taskify launcher icon.
+ * Patches the generated Capacitor Android project so Taskify alarms ring out loud
+ * on the Android Alarm audio stream (USAGE_ALARM) even when the phone is locked
+ * or the app is completely closed, and displays the Taskify launcher icon.
  *
  * Idempotent: safe to run repeatedly during local builds and CI/CD workflows.
  * Uses only built-in Node.js modules (zero external dependencies).
@@ -18,6 +19,15 @@ const WEB_DIR = path.resolve(__dirname, '..');
 const ANDROID_MAIN_DIR = path.join(WEB_DIR, 'android', 'app', 'src', 'main');
 const MANIFEST_PATH = path.join(ANDROID_MAIN_DIR, 'AndroidManifest.xml');
 const RES_DIR = path.join(ANDROID_MAIN_DIR, 'res');
+const RAW_DIR = path.join(RES_DIR, 'raw');
+const MAIN_ACTIVITY_PATH = path.join(
+  ANDROID_MAIN_DIR,
+  'java',
+  'com',
+  'taskify',
+  'app',
+  'MainActivity.java'
+);
 
 const REQUIRED_PERMISSIONS = [
   'android.permission.POST_NOTIFICATIONS',
@@ -115,6 +125,153 @@ function patchAndroidManifest(manifestPath) {
   };
 }
 
+/**
+ * Generates a clear, loud, pleasant 15-second melodic alarm ringtone WAV file
+ * directly into android/app/src/main/res/raw/taskify_alarm.wav.
+ */
+function generateAlarmRingtoneWav(rawDir) {
+  fs.mkdirSync(rawDir, { recursive: true });
+  const wavPath = path.join(rawDir, 'taskify_alarm.wav');
+
+  const sampleRate = 22050;
+  const durationSeconds = 15;
+  const numSamples = sampleRate * durationSeconds;
+  const bytesPerSample = 2;
+  const dataSize = numSamples * bytesPerSample;
+  const buffer = Buffer.alloc(44 + dataSize);
+
+  // RIFF/WAVE header (16-bit mono PCM)
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16); // PCM fmt chunk size
+  buffer.writeUInt16LE(1, 20);  // AudioFormat = 1 (PCM)
+  buffer.writeUInt16LE(1, 22);  // NumChannels = 1 (Mono)
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * bytesPerSample, 28);
+  buffer.writeUInt16LE(bytesPerSample, 32);
+  buffer.writeUInt16LE(16, 34); // BitsPerSample
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(dataSize, 40);
+
+  // Repeating 2.5-second bright melodic chime pattern (C5 -> E5 -> G5 -> C6)
+  const cycleSec = 2.5;
+  const notes = [
+    { start: 0.0,  len: 0.34, freq: 587.33 }, // D5
+    { start: 0.36, len: 0.34, freq: 739.99 }, // F#5
+    { start: 0.72, len: 0.34, freq: 880.00 }, // A5
+    { start: 1.08, len: 0.65, freq: 1174.66 }, // D6
+  ];
+
+  for (let i = 0; i < numSamples; i += 1) {
+    const t = i / sampleRate;
+    const cycleT = t % cycleSec;
+    let sample = 0;
+
+    for (const note of notes) {
+      if (cycleT >= note.start && cycleT < note.start + note.len) {
+        const localT = cycleT - note.start;
+        const attack = Math.min(1, localT / 0.015);
+        const decay = Math.exp(-3.2 * (localT / note.len));
+        const env = attack * decay;
+        // Fundamental + bright 2nd & 3rd bell harmonics for loud clarity on phone speakers
+        const tone =
+          0.65 * Math.sin(2 * Math.PI * note.freq * localT) +
+          0.25 * Math.sin(2 * Math.PI * note.freq * 2 * localT) +
+          0.10 * Math.sin(2 * Math.PI * note.freq * 3 * localT);
+        sample += tone * env * 0.85;
+      }
+    }
+
+    const clamped = Math.max(-1, Math.min(1, sample));
+    buffer.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
+  }
+
+  fs.writeFileSync(wavPath, buffer);
+  return { wavPath, bytes: buffer.length };
+}
+
+/**
+ * Updates MainActivity.java to create the Android Alarm NotificationChannel
+ * (`taskify_alarms_v2`) bound to AudioAttributes.USAGE_ALARM and res/raw/taskify_alarm.wav
+ * so alarms ring loudly on the Alarm audio stream even when locked or closed.
+ */
+function patchMainActivity(activityPath) {
+  if (!fs.existsSync(activityPath)) {
+    throw new Error(
+      `MainActivity.java not found at ${activityPath}. Run "npx cap add android" first.`
+    );
+  }
+
+  const javaSource = `package com.taskify.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.media.AudioAttributes;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ensureTaskifyAlarmChannel();
+    }
+
+    private void ensureTaskifyAlarmChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+
+        // Remove older silent channel if present
+        manager.deleteNotificationChannel("taskify_alarms");
+
+        String channelId = "taskify_alarms_v2";
+        if (manager.getNotificationChannel(channelId) != null) {
+            return;
+        }
+
+        Uri alarmSoundUri = Uri.parse(
+            "android.resource://" + getPackageName() + "/" + R.raw.taskify_alarm
+        );
+
+        AudioAttributes audioAttributes = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+
+        NotificationChannel channel = new NotificationChannel(
+            channelId,
+            "Taskify Task Alarms",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        channel.setDescription(
+            "Loud offline Taskify alarms that ring on the Alarm audio stream even when your phone is locked."
+        );
+        channel.setSound(alarmSoundUri, audioAttributes);
+        channel.enableVibration(true);
+        channel.setVibrationPattern(new long[] { 0, 500, 250, 500, 250, 500 });
+        channel.enableLights(true);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        channel.setBypassDnd(true);
+
+        manager.createNotificationChannel(channel);
+    }
+}
+`;
+
+  fs.writeFileSync(activityPath, javaSource, 'utf8');
+  return { updated: true };
+}
+
 function patchLauncherIcons(webDir, resDir) {
   const icon512Path = path.join(webDir, 'public', 'icon-512.png');
   const icon192Path = path.join(webDir, 'public', 'icon-192.png');
@@ -143,7 +300,6 @@ function patchLauncherIcons(webDir, resDir) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (!entry.name.startsWith('mipmap-')) continue;
-    // Skip mipmap-anydpi-* folders, which store adaptive icon XML files (not PNGs)
     if (entry.name.includes('anydpi')) continue;
 
     const mipmapDir = path.join(resDir, entry.name);
@@ -169,10 +325,18 @@ function patchLauncherIcons(webDir, resDir) {
 
 function main() {
   const manifestResult = patchAndroidManifest(MANIFEST_PATH);
+  const wavResult = generateAlarmRingtoneWav(RAW_DIR);
+  const activityResult = patchMainActivity(MAIN_ACTIVITY_PATH);
   const iconResult = patchLauncherIcons(WEB_DIR, RES_DIR);
 
   console.log(
     `[patch-android-alarms] AndroidManifest.xml: +${manifestResult.addedPermissions} permissions, +${manifestResult.addedActivityAttrs} MainActivity lock-screen attributes (${manifestResult.changed ? 'updated' : 'already up to date'}).`
+  );
+  console.log(
+    `[patch-android-alarms] Alarm ringtone WAV generated: ${wavResult.wavPath} (${wavResult.bytes} bytes).`
+  );
+  console.log(
+    `[patch-android-alarms] MainActivity.java USAGE_ALARM channel patched: ${activityResult.updated}.`
   );
   console.log(
     `[patch-android-alarms] Launcher icons: copied ${iconResult.filesCopied} PNGs across ${iconResult.directoriesPatched} mipmap directories.`

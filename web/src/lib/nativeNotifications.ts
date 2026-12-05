@@ -43,6 +43,7 @@ interface CapacitorLocalNotificationSchema {
   schedule?: CapacitorLocalNotificationSchedule;
   channelId?: string;
   actionTypeId?: string;
+  sound?: string;
   ongoing?: boolean;
   autoCancel?: boolean;
   iconColor?: string;
@@ -100,7 +101,8 @@ interface CapacitorRuntime {
 
 const MAX_SCHEDULED_NATIVE_ALARMS = 60;
 const TASKIFY_NOTIFICATION_COLOR = '#4F46E5';
-const ANDROID_ALARM_CHANNEL_ID = 'taskify_alarms';
+const ANDROID_ALARM_CHANNEL_ID = 'taskify_alarms_v2';
+const ANDROID_ALARM_SOUND = 'taskify_alarm.wav';
 const ANDROID_ALARM_ACTION_TYPE_ID = 'TASKIFY_ALARM_ACTIONS';
 
 let androidAlarmChannelReady = false;
@@ -126,9 +128,10 @@ async function ensureAndroidAlarmChannel(
           id: ANDROID_ALARM_CHANNEL_ID,
           name: 'Taskify Task Alarms',
           description:
-            'High-priority offline task alarms that ring even when your phone is locked.',
+            'Loud offline task alarms that ring out loud even when your phone is locked.',
           importance: 5,
           visibility: 1,
+          sound: ANDROID_ALARM_SOUND,
           vibration: true,
           lights: true,
           lightColor: TASKIFY_NOTIFICATION_COLOR,
@@ -334,6 +337,7 @@ export async function scheduleNativeReminders(
         body: buildNotificationBody(task),
         channelId: ANDROID_ALARM_CHANNEL_ID,
         actionTypeId: ANDROID_ALARM_ACTION_TYPE_ID,
+        sound: ANDROID_ALARM_SOUND,
         autoCancel: true,
         schedule: {
           at: new Date(triggerAtMs),
@@ -468,6 +472,7 @@ export function sendTaskNotification(task: Task): void {
               body: buildNotificationBody(task),
               channelId: ANDROID_ALARM_CHANNEL_ID,
               actionTypeId: ANDROID_ALARM_ACTION_TYPE_ID,
+              sound: ANDROID_ALARM_SOUND,
               autoCancel: true,
               schedule: {
                 at: new Date(Date.now() + 500),
